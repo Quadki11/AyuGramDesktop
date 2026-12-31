@@ -58,19 +58,9 @@ jobs:
             throw "The disposable runner must start without $buildRoot."
           }
 
-          # Move-Item can't move the checkout across drives (the .git
-          # directory is hidden on Windows), so use robocopy instead.
-          robocopy $workspaceBuild $buildRoot /E /MOVE /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
-          $code = $LASTEXITCODE
-          $global:LASTEXITCODE = 0
-          if ($code -ge 8) {
-            throw "robocopy failed with exit code $code."
-          }
-          if (Test-Path -LiteralPath $workspaceBuild) {
-            Remove-Item -LiteralPath $workspaceBuild -Recurse -Force
-          }
-
-          New-Item -ItemType Junction -Path $workspaceBuild -Target $buildRoot | Out-Null
+          # C:\TBuild is a junction pointing INTO the workspace: the build
+          # sees short paths, and nothing is copied or moved at all.
+          New-Item -ItemType Junction -Path $buildRoot -Target $workspaceBuild | Out-Null
 
           "TBUILD=$buildRoot" >> $env:GITHUB_ENV
           "LibrariesPath=$buildRoot\Libraries\win64" >> $env:GITHUB_ENV
