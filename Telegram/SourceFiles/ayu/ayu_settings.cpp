@@ -563,6 +563,8 @@ void AyuSettings::validate() {
 		modified = true;
 	}
 
+	validateEnum(_aiTranscribeProvider, defaults._aiTranscribeProvider, 3);
+
 	validateRange(_messageBubbleRadius, 0, 16, defaults._messageBubbleRadius);
 	validateRange(_wideMultiplier, 0.5, 4.0, defaults._wideMultiplier);
 	validateRange(_avatarCorners, 0, AyuUiSettings::kMaxAvatarCorners, defaults._avatarCorners);
@@ -1102,6 +1104,48 @@ void AyuSettings::setTranslationProvider(TranslationProvider val) {
 	save();
 }
 
+void AyuSettings::setAiTranscribeEnabled(bool val) {
+	if (_aiTranscribeEnabled.current() == val) return;
+	_aiTranscribeEnabled = val;
+	save();
+}
+
+void AyuSettings::setAiTranscribeProvider(AiTranscribeProvider val) {
+	if (_aiTranscribeProvider.current() == val) return;
+	_aiTranscribeProvider = val;
+	save();
+}
+
+void AyuSettings::setAiTranscribeApiKey(const QString &val) {
+	if (_aiTranscribeApiKey.current() == val) return;
+	_aiTranscribeApiKey = val;
+	save();
+}
+
+void AyuSettings::setAiTranscribeModel(const QString &val) {
+	if (_aiTranscribeModel.current() == val) return;
+	_aiTranscribeModel = val;
+	save();
+}
+
+void AyuSettings::setAiTranscribeBaseUrl(const QString &val) {
+	if (_aiTranscribeBaseUrl.current() == val) return;
+	_aiTranscribeBaseUrl = val;
+	save();
+}
+
+void AyuSettings::setAiTranscribeLanguage(const QString &val) {
+	if (_aiTranscribeLanguage.current() == val) return;
+	_aiTranscribeLanguage = val;
+	save();
+}
+
+void AyuSettings::setAiTranscribePrompt(const QString &val) {
+	if (_aiTranscribePrompt.current() == val) return;
+	_aiTranscribePrompt = val;
+	save();
+}
+
 void AyuSettings::setAdaptiveCoverColor(bool val) {
 	if (_adaptiveCoverColor.current() == val) return;
 	_adaptiveCoverColor = val;
@@ -1241,6 +1285,13 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"voiceConfirmation", s._voiceConfirmation.current()},
 		{"roundConfirmation", s._roundConfirmation.current()},
 		{"translationProvider", s._translationProvider.current()},
+		{"aiTranscribeEnabled", s._aiTranscribeEnabled.current()},
+		{"aiTranscribeProvider", s._aiTranscribeProvider.current()},
+		{"aiTranscribeApiKey", s._aiTranscribeApiKey.current()},
+		{"aiTranscribeModel", s._aiTranscribeModel.current()},
+		{"aiTranscribeBaseUrl", s._aiTranscribeBaseUrl.current()},
+		{"aiTranscribeLanguage", s._aiTranscribeLanguage.current()},
+		{"aiTranscribePrompt", s._aiTranscribePrompt.current()},
 		{"adaptiveCoverColor", s._adaptiveCoverColor.current()},
 		{"improveLinkPreviews", s._improveLinkPreviews.current()},
 		{"crashReporting", s._crashReporting.current()},
@@ -1357,6 +1408,13 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._voiceConfirmation = ValueOr(j, "voiceConfirmation", defaults._voiceConfirmation.current());
 	s._roundConfirmation = ValueOr(j, "roundConfirmation", defaults._roundConfirmation.current());
 	s._translationProvider = ValueOr(j, "translationProvider", defaults._translationProvider.current());
+	s._aiTranscribeEnabled = ValueOr(j, "aiTranscribeEnabled", defaults._aiTranscribeEnabled.current());
+	s._aiTranscribeProvider = ValueOr(j, "aiTranscribeProvider", defaults._aiTranscribeProvider.current());
+	s._aiTranscribeApiKey = ValueOr(j, "aiTranscribeApiKey", defaults._aiTranscribeApiKey.current());
+	s._aiTranscribeModel = ValueOr(j, "aiTranscribeModel", defaults._aiTranscribeModel.current());
+	s._aiTranscribeBaseUrl = ValueOr(j, "aiTranscribeBaseUrl", defaults._aiTranscribeBaseUrl.current());
+	s._aiTranscribeLanguage = ValueOr(j, "aiTranscribeLanguage", defaults._aiTranscribeLanguage.current());
+	s._aiTranscribePrompt = ValueOr(j, "aiTranscribePrompt", defaults._aiTranscribePrompt.current());
 	s._adaptiveCoverColor = ValueOr(j, "adaptiveCoverColor", defaults._adaptiveCoverColor.current());
 	s._improveLinkPreviews = ValueOr(j, "improveLinkPreviews", defaults._improveLinkPreviews.current());
 	s._crashReporting = ValueOr(j, "crashReporting", defaults._crashReporting.current());
