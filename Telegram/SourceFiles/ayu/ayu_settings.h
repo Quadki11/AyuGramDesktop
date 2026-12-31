@@ -85,6 +85,20 @@ NLOHMANN_JSON_SERIALIZE_ENUM(SendWithoutSoundOption, {
 	{SendWithoutSoundOption::Always, 2},
 })
 
+enum class AiTranscribeProvider {
+	OpenAI = 0,
+	Groq = 1,
+	Gemini = 2,
+	Custom = 3,
+};
+
+NLOHMANN_JSON_SERIALIZE_ENUM(AiTranscribeProvider, {
+	{AiTranscribeProvider::OpenAI, "openai"},
+	{AiTranscribeProvider::Groq, "groq"},
+	{AiTranscribeProvider::Gemini, "gemini"},
+	{AiTranscribeProvider::Custom, "custom"},
+})
+
 class GhostModeAccountSettings {
 public:
 	GhostModeAccountSettings();
@@ -361,6 +375,13 @@ public:
 	[[nodiscard]] bool voiceConfirmation() const { return _voiceConfirmation.current(); }
 	[[nodiscard]] bool roundConfirmation() const { return _roundConfirmation.current(); }
 	[[nodiscard]] TranslationProvider translationProvider() const { return _translationProvider.current(); }
+	[[nodiscard]] bool aiTranscribeEnabled() const { return _aiTranscribeEnabled.current(); }
+	[[nodiscard]] AiTranscribeProvider aiTranscribeProvider() const { return _aiTranscribeProvider.current(); }
+	[[nodiscard]] const QString &aiTranscribeApiKey() const { return _aiTranscribeApiKey.current(); }
+	[[nodiscard]] const QString &aiTranscribeModel() const { return _aiTranscribeModel.current(); }
+	[[nodiscard]] const QString &aiTranscribeBaseUrl() const { return _aiTranscribeBaseUrl.current(); }
+	[[nodiscard]] const QString &aiTranscribeLanguage() const { return _aiTranscribeLanguage.current(); }
+	[[nodiscard]] const QString &aiTranscribePrompt() const { return _aiTranscribePrompt.current(); }
 	[[nodiscard]] bool adaptiveCoverColor() const { return _adaptiveCoverColor.current(); }
 	[[nodiscard]] bool improveLinkPreviews() const { return _improveLinkPreviews.current(); }
 	[[nodiscard]] bool crashReporting() const { return _crashReporting.current(); }
@@ -453,6 +474,13 @@ public:
 	void setVoiceConfirmation(bool val);
 	void setRoundConfirmation(bool val);
 	void setTranslationProvider(TranslationProvider val);
+	void setAiTranscribeEnabled(bool val);
+	void setAiTranscribeProvider(AiTranscribeProvider val);
+	void setAiTranscribeApiKey(const QString &val);
+	void setAiTranscribeModel(const QString &val);
+	void setAiTranscribeBaseUrl(const QString &val);
+	void setAiTranscribeLanguage(const QString &val);
+	void setAiTranscribePrompt(const QString &val);
 	void setAdaptiveCoverColor(bool val);
 	void setImproveLinkPreviews(bool val);
 	void setCrashReporting(bool val);
@@ -631,6 +659,20 @@ public:
 	[[nodiscard]] rpl::producer<bool> roundConfirmationChanges() const { return _roundConfirmation.changes(); }
 	[[nodiscard]] rpl::producer<TranslationProvider> translationProviderValue() const { return _translationProvider.value(); }
 	[[nodiscard]] rpl::producer<TranslationProvider> translationProviderChanges() const { return _translationProvider.changes(); }
+	[[nodiscard]] rpl::producer<bool> aiTranscribeEnabledValue() const { return _aiTranscribeEnabled.value(); }
+	[[nodiscard]] rpl::producer<bool> aiTranscribeEnabledChanges() const { return _aiTranscribeEnabled.changes(); }
+	[[nodiscard]] rpl::producer<AiTranscribeProvider> aiTranscribeProviderValue() const { return _aiTranscribeProvider.value(); }
+	[[nodiscard]] rpl::producer<AiTranscribeProvider> aiTranscribeProviderChanges() const { return _aiTranscribeProvider.changes(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribeApiKeyValue() const { return _aiTranscribeApiKey.value(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribeApiKeyChanges() const { return _aiTranscribeApiKey.changes(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribeModelValue() const { return _aiTranscribeModel.value(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribeModelChanges() const { return _aiTranscribeModel.changes(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribeBaseUrlValue() const { return _aiTranscribeBaseUrl.value(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribeBaseUrlChanges() const { return _aiTranscribeBaseUrl.changes(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribeLanguageValue() const { return _aiTranscribeLanguage.value(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribeLanguageChanges() const { return _aiTranscribeLanguage.changes(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribePromptValue() const { return _aiTranscribePrompt.value(); }
+	[[nodiscard]] rpl::producer<QString> aiTranscribePromptChanges() const { return _aiTranscribePrompt.changes(); }
 	[[nodiscard]] rpl::producer<bool> adaptiveCoverColorValue() const { return _adaptiveCoverColor.value(); }
 	[[nodiscard]] rpl::producer<bool> adaptiveCoverColorChanges() const { return _adaptiveCoverColor.changes(); }
 	[[nodiscard]] rpl::producer<bool> improveLinkPreviewsValue() const { return _improveLinkPreviews.value(); }
@@ -739,6 +781,13 @@ private:
 	rpl::variable<bool> _voiceConfirmation = false;
 	rpl::variable<bool> _roundConfirmation = false;
 	rpl::variable<TranslationProvider> _translationProvider = TranslationProvider::Telegram;
+	rpl::variable<bool> _aiTranscribeEnabled = false;
+	rpl::variable<AiTranscribeProvider> _aiTranscribeProvider = AiTranscribeProvider::OpenAI;
+	rpl::variable<QString> _aiTranscribeApiKey;
+	rpl::variable<QString> _aiTranscribeModel;
+	rpl::variable<QString> _aiTranscribeBaseUrl;
+	rpl::variable<QString> _aiTranscribeLanguage;
+	rpl::variable<QString> _aiTranscribePrompt;
 	rpl::variable<bool> _adaptiveCoverColor = true;
 	rpl::variable<bool> _improveLinkPreviews = false;
 	rpl::variable<bool> _crashReporting = true;

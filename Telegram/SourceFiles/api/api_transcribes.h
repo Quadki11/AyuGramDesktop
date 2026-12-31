@@ -103,15 +103,15 @@ public:
 
 	void toggleSummary(not_null<HistoryItem*> item);
 	[[nodiscard]] const SummaryEntry &summary(
-			not_null<const HistoryItem*> item) const;
+		not_null<const HistoryItem*> item) const;
 	void checkSummaryToTranslate(FullMsgId id);
 
 	void apply(const MTPDupdateTranscribedAudio &update);
 
 	void whenSent(
-			rpl::producer<HistoryTranscription> transcription,
-			const SendAction &action,
-			Fn<void(HistoryTranscription)> send);
+		rpl::producer<HistoryTranscription> transcription,
+		const SendAction &action,
+		Fn<void(HistoryTranscription)> send);
 
 	[[nodiscard]] bool freeFor(not_null<HistoryItem*> item) const;
 	[[nodiscard]] bool isRated(not_null<HistoryItem*> item) const;
