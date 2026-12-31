@@ -25,6 +25,38 @@ class Transcriber;
 enum class TranscriptionResult : uchar;
 } // namespace Speech
 
+// AyuGram: AI voice message transcription (like entinyGram on Android),
+// implemented at the end of api_transcribes.cpp.
+namespace Ayu::AITranscribe {
+
+// Whether the user enabled AI transcription of voice messages.
+[[nodiscard]] bool Enabled();
+
+// Whether the current provider settings are sufficient to make requests.
+[[nodiscard]] bool Configured();
+
+// Whether the transcription button should be unlocked for this user:
+// AI transcription works without Telegram Premium.
+[[nodiscard]] bool Active();
+
+// The model name used when the user hasn't chosen one for this provider.
+[[nodiscard]] QString DefaultModel(int provider);
+
+// Cancels a pending transcription (if any) for this message.
+void Cancel(FullMsgId id);
+
+// Cancels all pending transcriptions of a session (on its destruction).
+void CancelSession(Main::Session *session);
+
+// Starts an AI transcription of a voice or round video message.
+// Both callbacks are invoked on the main thread.
+void Transcribe(
+	not_null<HistoryItem*> item,
+	Fn<void(const QString &text)> done,
+	Fn<void(const QString &error)> fail);
+
+} // namespace Ayu::AITranscribe
+
 namespace Api {
 
 struct SendAction;
@@ -67,18 +99,19 @@ public:
 	void markSearched(not_null<HistoryItem*> item);
 	void collapseSaved(not_null<History*> history);
 	[[nodiscard]] bool onDevice(not_null<HistoryItem*> item) const;
+	[[nodiscard]] bool ayuTranscribeActive() const;
 
 	void toggleSummary(not_null<HistoryItem*> item);
 	[[nodiscard]] const SummaryEntry &summary(
-		not_null<const HistoryItem*> item) const;
+			not_null<const HistoryItem*> item) const;
 	void checkSummaryToTranslate(FullMsgId id);
 
 	void apply(const MTPDupdateTranscribedAudio &update);
 
 	void whenSent(
-		rpl::producer<HistoryTranscription> transcription,
-		const SendAction &action,
-		Fn<void(HistoryTranscription)> send);
+			rpl::producer<HistoryTranscription> transcription,
+			const SendAction &action,
+			Fn<void(HistoryTranscription)> send);
 
 	[[nodiscard]] bool freeFor(not_null<HistoryItem*> item) const;
 	[[nodiscard]] bool isRated(not_null<HistoryItem*> item) const;
@@ -92,6 +125,7 @@ public:
 private:
 	void load(not_null<HistoryItem*> item);
 	void transcribeLocally(not_null<HistoryItem*> item);
+	void aiTranscribe(not_null<HistoryItem*> item);
 	void localFinished(FullMsgId id, Speech::TranscriptionResult result);
 	void setOnDevice(bool onDevice);
 	void retireSaved(FullMsgId id);
