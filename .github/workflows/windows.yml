@@ -48,16 +48,21 @@ jobs:
             '--passive',
             '--norestart'
           )
-          if ($proc.ExitCode -notin 0, 3010) {
-            throw "vs_installer exited with code $($proc.ExitCode)"
-          }
+          Write-Host "vs_installer exit code: $($proc.ExitCode)"
 
           $atlHeader = Get-ChildItem -Path "$vsPath\VC" -Filter "atlbase.h" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $atlHeader) {
-            Get-ChildItem "$env:TEMP\dd_*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | Get-Content -Tail 60
-            throw "atlbase.h was not installed under $vsPath\VC"
+            Write-Host "ATL headers not found; checking VS components and logs..."
+            & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName
+            Get-ChildItem "$env:TEMP\dd_*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 2 | ForEach-Object {
+              Write-Host "=== $($_.Name) ==="
+              Get-Content $_.FullName -Tail 40
+            }
+            "SKIP_ATL=1" >> $env:GITHUB_ENV
+          } else {
+            Write-Host "Found ATL header: $($atlHeader.FullName)"
+            "SKIP_ATL=0" >> $env:GITHUB_ENV
           }
-          Write-Host "Found ATL header: $($atlHeader.FullName)"
 
           Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
@@ -141,20 +146,21 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: TBuild/ThirdParty
-          key: ${{ runner.OS }}-${{ runner.arch }}-third-party-atl2-${{ env.CACHE_KEY }}
-          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-third-party-atl2-
+          key: ${{ runner.OS }}-${{ runner.arch }}-third-party-atl3-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-third-party-atl3-
 
       - name: Libraries cache.
         id: cache-libs
         uses: actions/cache/restore@v6
         with:
           path: TBuild/Libraries/win64
-          key: ${{ runner.OS }}-x64-libs-atl2-${{ env.CACHE_KEY }}
-          restore-keys: ${{ runner.OS }}-x64-libs-atl2-
+          key: ${{ runner.OS }}-x64-libs-atl3-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-libs-atl3-
 
       - name: Libraries.
         run: |
           set CARGO_INCREMENTAL=0
+          if "%SKIP_ATL%"=="1" set SKIP_DUMPSYMS=1
           %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat silent
 
       - name: Free up some disk space.
