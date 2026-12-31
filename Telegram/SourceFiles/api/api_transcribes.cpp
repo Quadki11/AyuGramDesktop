@@ -10,9 +10,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_common.h"
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
+#include "ayu/ayu_settings.h"
+#include "base/flat_map.h"
 #include "data/components/ephemeral_messages.h"
 #include "data/data_channel.h"
 #include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_file_origin.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "history/history.h"
@@ -32,6 +36,25 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/layers/generic_box.h"
 #include "ui/text/text.h"
 #include "window/window_session_controller.h"
+
+#include <QtCore/QFile>
+#include <QtCore/QPointer>
+#include <QtCore/QTimer>
+#include <QtCore/QUrl>
+#include <QtNetwork/QHostAddress>
+#include <QtNetwork/QHttpMultiPart>
+#include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QNetworkReply>
+#include <QtNetwork/QNetworkRequest>
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QJsonValue>
+
+#include <memory>
+#include <vector>
 
 namespace Api {
 namespace {
@@ -89,7 +112,9 @@ Transcribes::Transcribes(not_null<ApiWrap*> api)
 	});
 }
 
-Transcribes::~Transcribes() = default;
+Transcribes::~Transcribes() {
+	Ayu::AITranscribe::CancelSession(_session);
+}
 
 bool Transcribes::isRated(not_null<HistoryItem*> item) const {
 	const auto transcriptionId = entry(item).transcriptionId;
@@ -120,6 +145,11 @@ bool Transcribes::freeFor(not_null<HistoryItem*> item) const {
 }
 
 bool Transcribes::trialsSupport() {
+	if (ayuTranscribeActive()) {
+		// Ayu AI transcription is always "supported": this keeps the
+		// transcribe buttons visible without a Telegram Premium.
+		return true;
+	}
 	if (!_trialsSupport) {
 		const auto count = _session->appConfig().get<int>(
 			u"transcribe_audio_trial_weekly_number"_q,
@@ -172,7 +202,9 @@ void Transcribes::toggle(not_null<HistoryItem*> item) {
 		i = _map.find(id);
 	}
 	if (i == _map.end()) {
-		if (onDevice(item)) {
+		if (ayuTranscribeActive()) {
+			aiTranscribe(item);
+		} else if (onDevice(item)) {
 			transcribeLocally(item);
 		} else {
 			load(item);
@@ -276,11 +308,74 @@ void Transcribes::collapseSaved(not_null<History*> history) {
 }
 
 bool Transcribes::onDevice(not_null<HistoryItem*> item) const {
+	if (ayuTranscribeActive()) {
+		// Ayu AI transcription replaces the on-device requirement: any
+		// voice message can be transcribed without Telegram Premium.
+		return true;
+	}
 	if (!_onDevice) {
 		return false;
 	}
 	const auto document = ItemDocument(item);
 	return document && document->isVoiceMessage();
+}
+
+bool Transcribes::ayuTranscribeActive() const {
+	return Ayu::AITranscribe::Active();
+}
+
+void Transcribes::aiTranscribe(not_null<HistoryItem*> item) {
+	if (!item->isHistoryEntry() || item->isLocal()) {
+		return;
+	}
+	const auto id = item->fullId();
+	const auto document = ItemDocument(item);
+	auto &entry = _map.emplace(id).first->second;
+	entry.shown = true;
+	entry.failed = false;
+	entry.pending = true;
+	entry.local = true;
+	entry.round = document && document->isVideoMessage();
+	if (entry.round) {
+		entry.roundview = true;
+	}
+	Ayu::AITranscribe::Transcribe(
+		item,
+		[=](const QString &text) {
+			crl::on_main(_session, [=] {
+				auto &entry = _map[id];
+				entry.pending = false;
+				if (!text.isEmpty()) {
+					entry.result = text;
+				} else {
+					entry.failed = true;
+				}
+				if (const auto item = _session->data().message(id)) {
+					if (entry.roundview) {
+						_session->data().requestItemViewRefresh(item);
+					}
+					_session->data().requestItemResize(item);
+				}
+			});
+		},
+		[=](const QString &error) {
+			crl::on_main(_session, [=] {
+				auto &entry = _map[id];
+				entry.pending = false;
+				entry.failed = true;
+				if (const auto item = _session->data().message(id)) {
+					if (entry.roundview) {
+						_session->data().requestItemViewRefresh(item);
+					}
+					_session->data().requestItemResize(item);
+					const auto peer = item->history()->peer;
+					if (const auto window = peer->session().tryResolveWindow(peer)) {
+						window->uiShow()->showToast(
+							u"Voice transcription failed: %1"_q.arg(error));
+					}
+				}
+			});
+		});
 }
 
 const SummaryEntry &Transcribes::summary(
@@ -511,6 +606,7 @@ void Transcribes::forget(FullMsgId id) {
 		_localId = FullMsgId();
 		_local = nullptr;
 	}
+	Ayu::AITranscribe::Cancel(id);
 }
 
 void Transcribes::requestResize(FullMsgId id) {
@@ -695,3 +791,498 @@ void ClearSentTranscription(not_null<HistoryItem*> item) {
 }
 
 } // namespace Api
+
+// AyuGram: AI voice message transcription, ported from entinyGram for
+// Android. Voice and round video messages are sent to an AI provider of
+// the user's choice (OpenAI, Groq, Google Gemini or any OpenAI-compatible
+// endpoint, including local whisper.cpp servers), so no Telegram Premium
+// subscription is required.
+namespace Ayu::AITranscribe {
+namespace {
+
+// Mirrors entinyGram limits: providers reject most files above 25-32 MB.
+constexpr auto kMaxFileBytes = qint64(32 * 1024 * 1024);
+
+// Gemini accepts the audio only as inline base64 JSON, keep it smaller
+// than the request limits of the provider.
+constexpr auto kMaxInlineBytes = qint64(14 * 1024 * 1024);
+
+constexpr auto kUploadTimeoutMs = 120 * 1000;
+constexpr auto kDownloadTimeoutMs = 60 * 1000;
+
+using Provider = AiTranscribeProvider;
+
+class RequestState final : public QObject {
+public:
+	RequestState(
+		FullMsgId id,
+		Main::Session *session,
+		Fn<void(const QString &text)> done,
+		Fn<void(const QString &error)> fail)
+	: QObject(nullptr)
+	, id(id)
+	, session(session)
+	, done(std::move(done))
+	, fail(std::move(fail)) {
+	}
+
+	~RequestState() override = default;
+
+	FullMsgId id = 0;
+	Main::Session *session = nullptr;
+	std::shared_ptr<Data::DocumentMedia> media;
+	QPointer<QNetworkReply> reply;
+	QByteArray audio;
+	bool gemini = false;
+	Fn<void(const QString &text)> done;
+	Fn<void(const QString &error)> fail;
+	rpl::lifetime loadLifetime;
+	QTimer downloadTimer;
+
+};
+
+QNetworkAccessManager &Manager() {
+	// Called on the main thread only, so this is safe and lazy.
+	static auto result = QNetworkAccessManager();
+	return result;
+}
+
+base::flat_map<FullMsgId, std::unique_ptr<RequestState>> &Requests() {
+	static auto result = base::flat_map<
+		FullMsgId,
+		std::unique_ptr<RequestState>>();
+	return result;
+}
+
+void Remove(RequestState *state) {
+	Expects(state != nullptr);
+	if (const auto reply = state->reply.data()) {
+		state->reply = nullptr;
+		reply->abort();
+		reply->deleteLater();
+	}
+	Requests().remove(state->id);
+}
+
+void Fail(not_null<RequestState*> state, const QString &error) {
+	const auto fail = state->fail;
+	Remove(state);
+	fail(error);
+}
+
+[[nodiscard]] QString Trimmed(const QString &value) {
+	return value.trimmed();
+}
+
+[[nodiscard]] QString CurrentModel() {
+	const auto &settings = AyuSettings::getInstance();
+	const auto model = Trimmed(settings.aiTranscribeModel());
+	return model.isEmpty()
+		? DefaultModel(int(settings.aiTranscribeProvider()))
+		: model;
+}
+
+[[nodiscard]] QString CurrentLanguage() {
+	return Trimmed(AyuSettings::getInstance().aiTranscribeLanguage());
+}
+
+[[nodiscard]] QString CurrentPrompt() {
+	return Trimmed(AyuSettings::getInstance().aiTranscribePrompt());
+}
+
+[[nodiscard]] QString CurrentApiKey() {
+	return Trimmed(AyuSettings::getInstance().aiTranscribeApiKey());
+}
+
+[[nodiscard]] QUrl ResolveUrl(
+		const QString &rawBase,
+		const QString &path,
+		QString *error) {
+	auto base = Trimmed(rawBase);
+	while (base.endsWith('/')) {
+		base.chop(1);
+	}
+	if (base.isEmpty()) {
+		*error = u"URL is empty"_q;
+		return QUrl();
+	}
+	auto url = QUrl::fromUserInput(base);
+	if (!url.isValid() || url.host().isEmpty()) {
+		*error = u"Invalid URL: %1"_q.arg(base);
+		return QUrl();
+	}
+	const auto host = url.host();
+	const auto loopback = (host.toLower() == u"localhost"_q)
+		|| QHostAddress(host).isLoopback();
+	if (url.scheme() == u"https") {
+		// Any https URL is fine.
+	} else if (url.scheme() == u"http" && loopback) {
+		// Local whisper.cpp / LocalAI servers are a valid use case.
+	} else {
+		*error = u"Only https URLs are allowed (%1)"_q.arg(base);
+		return QUrl();
+	}
+	auto pathPart = url.path();
+	while (pathPart.endsWith('/')) {
+		pathPart.chop(1);
+	}
+	url.setPath(pathPart + path);
+	return url;
+}
+
+[[nodiscard]] QByteArray ReadAudioBytes(not_null<RequestState*> state) {
+	const auto media = state->media;
+	if (!media || !media->loaded(true)) {
+		return {};
+	}
+	if (const auto bytes = media->bytes(); !bytes.isEmpty()) {
+		return bytes;
+	}
+	const auto document = media->owner();
+	auto file = QFile(document->filepath(true));
+	if (!file.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	return file.readAll();
+}
+
+void AddTextPart(
+		not_null<QHttpMultiPart*> multiPart,
+		const QString &name,
+		const QString &value) {
+	auto part = QHttpPart();
+	part.setHeader(
+		QNetworkRequest::ContentDispositionHeader,
+		u"form-data; name=\"%1\""_q.arg(name));
+	part.setBody(value.toUtf8());
+	multiPart->append(part);
+}
+
+[[nodiscard]] QString ExtractError(
+		not_null<QNetworkReply*> reply,
+		const QByteArray &body) {
+	auto error = QJsonParseError();
+	const auto document = QJsonDocument::fromJson(body, &error);
+	if (error.error == QJsonParseError::NoError && document.isObject()) {
+		const auto root = document.object();
+		const auto message = root.value("error").toObject()
+			.value("message").toString();
+		if (!message.isEmpty()) {
+			return message;
+		}
+		const auto errors = root.value("errors").toArray();
+		if (!errors.isEmpty()) {
+			const auto first = errors.at(0).toObject()
+				.value("message").toString();
+			if (!first.isEmpty()) {
+				return first;
+			}
+		}
+	}
+	const auto code = reply->attribute(
+		QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	const auto phrase = reply->errorString();
+	return u"HTTP %1 (%2)"_q.arg(code).arg(phrase);
+}
+
+[[nodiscard]] QString ParseText(const QByteArray &body, bool gemini) {
+	auto error = QJsonParseError();
+	const auto document = QJsonDocument::fromJson(body, &error);
+	if (error.error != QJsonParseError::NoError || !document.isObject()) {
+		return {};
+	}
+	const auto root = document.object();
+	if (!gemini) {
+		return root.value("text").toString().trimmed();
+	}
+	const auto candidates = root.value("candidates").toArray();
+	if (candidates.isEmpty()) {
+		return {};
+	}
+	const auto parts = candidates.at(0).toObject()
+		.value("content").toObject()
+		.value("parts").toArray();
+	auto result = QString();
+	for (const auto &value : parts) {
+		const auto part = value.toObject();
+		if (part.value("thought").toBool()) {
+			continue;
+		}
+		result += part.value("text").toString();
+	}
+	return result.trimmed();
+}
+
+void HandleFinished(QPointer<RequestState> state) {
+	const auto stateRaw = state.data();
+	if (!stateRaw) {
+		return; // The request was cancelled.
+	}
+	const auto reply = stateRaw->reply.data();
+	if (!reply) {
+		return;
+	}
+	const auto body = reply->readAll();
+	const auto success = (reply->error() == QNetworkReply::NoError);
+	const auto text = success ? ParseText(body, stateRaw->gemini) : QString();
+	const auto error = success ? QString() : ExtractError(reply, body);
+	const auto done = stateRaw->done;
+	const auto fail = stateRaw->fail;
+	reply->deleteLater();
+	stateRaw->reply = nullptr;
+	Remove(stateRaw);
+	if (!success) {
+		fail(error);
+	} else if (text.isEmpty()) {
+		fail(u"empty result"_q);
+	} else {
+		done(text);
+	}
+}
+
+void StartUpload(not_null<RequestState*> state) {
+	const auto provider = AyuSettings::getInstance().aiTranscribeProvider();
+	const auto document = state->media ? state->media->owner() : nullptr;
+	if (!document) {
+		Fail(state, u"audio not found"_q);
+		return;
+	}
+	state->audio = ReadAudioBytes(state);
+	if (state->audio.isEmpty()) {
+		Fail(state, u"audio not found"_q);
+		return;
+	} else if (qint64(state->audio.size()) > kMaxFileBytes) {
+		Fail(state, u"audio file is too large"_q);
+		return;
+	}
+
+	const auto round = document->isVideoMessage();
+	const auto mime = round ? u"video/mp4"_q : u"audio/ogg"_q;
+	const auto fileName = round ? u"video.mp4"_q : u"voice.ogg"_q;
+	const auto language = CurrentLanguage();
+	const auto prompt = CurrentPrompt();
+	const auto model = CurrentModel();
+
+	auto request = QNetworkRequest();
+	request.setTransferTimeout(kUploadTimeoutMs);
+	if (provider == Provider::Gemini) {
+		if (qint64(state->audio.size()) > kMaxInlineBytes) {
+			Fail(state, u"audio file is too large for Gemini"_q);
+			return;
+		}
+		auto instruction = prompt.isEmpty()
+			? u"Transcribe the audio verbatim in its original language. Output ONLY the transcription text without speaker labels, introductions, or commentary."_q
+			: prompt;
+		if (!language.isEmpty()) {
+			instruction += u" The audio is spoken in \""_q
+				+ language
+				+ u"\"; transcribe it in that language."_q;
+		}
+		auto parts = QJsonArray();
+		parts.append(QJsonObject{
+			{ u"text"_q, instruction },
+		});
+		parts.append(QJsonObject{
+			{ u"mimeType"_q, mime },
+			{ u"data"_q, QString::fromLatin1(state->audio.toBase64()) },
+		});
+		const auto body = QJsonDocument(QJsonObject{
+			{ u"contents"_q, QJsonArray{ QJsonObject{ { u"parts"_q, parts } } } },
+			{ u"generationConfig"_q, QJsonObject{ { u"temperature"_q, 0 } } },
+		}).toJson(QJsonDocument::Compact);
+		const auto url = QUrl(
+			u"https://generativelanguage.googleapis.com/v1beta/models/%1:generateContent"_q.arg(model));
+		request.setUrl(url);
+		request.setHeader(
+			QNetworkRequest::ContentTypeHeader,
+			u"application/json"_q);
+		request.setRawHeader(
+			"x-goog-api-key",
+			CurrentApiKey().toUtf8());
+		state->gemini = true;
+		state->reply = Manager().post(request, body);
+	} else {
+		auto error = QString();
+		auto url = QUrl();
+		switch (provider) {
+		case Provider::OpenAI:
+			url = QUrl(u"https://api.openai.com/v1/audio/transcriptions"_q);
+			request.setRawHeader(
+				"Authorization",
+				(u"Bearer " + CurrentApiKey()).toUtf8());
+			break;
+		case Provider::Groq:
+			url = QUrl(u"https://api.groq.com/openai/v1/audio/transcriptions"_q);
+			request.setRawHeader(
+				"Authorization",
+				(u"Bearer " + CurrentApiKey()).toUtf8());
+			break;
+		case Provider::Custom:
+			url = ResolveUrl(
+				AyuSettings::getInstance().aiTranscribeBaseUrl(),
+				u"/audio/transcriptions"_q,
+				&error);
+			if (!url.isValid()) {
+				Fail(state, error);
+				return;
+			}
+			if (!CurrentApiKey().isEmpty()) {
+				request.setRawHeader(
+					"Authorization",
+					(u"Bearer " + CurrentApiKey()).toUtf8());
+			}
+			break;
+		default:
+			Fail(state, u"unknown provider"_q);
+			return;
+		}
+		request.setUrl(url);
+		const auto multiPart = new QHttpMultiPart(
+			QHttpMultiPart::FormDataType);
+		AddTextPart(multiPart, u"model"_q, model);
+		AddTextPart(multiPart, u"response_format"_q, u"json"_q);
+		if (!language.isEmpty()) {
+			AddTextPart(multiPart, u"language"_q, language);
+		}
+		if (!prompt.isEmpty()) {
+			AddTextPart(multiPart, u"prompt"_q, prompt);
+		}
+		auto filePart = QHttpPart();
+		filePart.setHeader(
+			QNetworkRequest::ContentTypeHeader,
+			mime);
+		filePart.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			u"form-data; name=\"file\"; filename=\"%1\""_q.arg(fileName));
+		filePart.setBody(state->audio);
+		multiPart->append(filePart);
+		state->reply = Manager().post(request, multiPart);
+		multiPart->setParent(state->reply);
+	}
+
+	const auto weak = QPointer<RequestState>(state.get());
+	QObject::connect(state->reply.data(), &QNetworkReply::finished, [=] {
+		HandleFinished(weak);
+	});
+}
+
+void CheckLoaded(not_null<RequestState*> state) {
+	if (state->media && state->media->loaded(true)) {
+		state->downloadTimer.stop();
+		state->loadLifetime.destroy();
+		StartUpload(state);
+	}
+}
+
+void DownloadFailed(not_null<RequestState*> state) {
+	Fail(state, u"audio download failed"_q);
+}
+
+} // namespace
+
+bool Enabled() {
+	return AyuSettings::getInstance().aiTranscribeEnabled();
+}
+
+bool Configured() {
+	const auto &settings = AyuSettings::getInstance();
+	switch (settings.aiTranscribeProvider()) {
+	case Provider::OpenAI:
+	case Provider::Groq:
+	case Provider::Gemini:
+		return !CurrentApiKey().isEmpty();
+	case Provider::Custom:
+		return !Trimmed(settings.aiTranscribeBaseUrl()).isEmpty();
+	}
+	return false;
+}
+
+bool Active() {
+	return Enabled();
+}
+
+QString DefaultModel(int provider) {
+	switch (static_cast<Provider>(provider)) {
+	case Provider::Groq:
+		return u"whisper-large-v3"_q;
+	case Provider::Gemini:
+		return u"gemini-2.5-flash"_q;
+	case Provider::OpenAI:
+	case Provider::Custom:
+		break;
+	}
+	return u"whisper-1"_q;
+}
+
+void Cancel(FullMsgId id) {
+	auto &requests = Requests();
+	if (const auto i = requests.find(id); i != requests.end()) {
+		Remove(i->second.get());
+	}
+}
+
+void CancelSession(Main::Session *session) {
+	auto toRemove = std::vector<RequestState*>();
+	for (const auto &[id, state] : Requests()) {
+		if (state->session == session) {
+			toRemove.push_back(state.get());
+		}
+	}
+	for (const auto state : toRemove) {
+		Remove(state);
+	}
+}
+
+void Transcribe(
+		not_null<HistoryItem*> item,
+		Fn<void(const QString &text)> done,
+		Fn<void(const QString &error)> fail) {
+	const auto media = item->media();
+	const auto document = media ? media->document() : nullptr;
+	if (!document
+		|| (!document->isVoiceMessage() && !document->isVideoMessage())) {
+		fail(u"message has no audio"_q);
+		return;
+	} else if (!Configured()) {
+		fail(u"AI transcription is not configured"_q);
+		return;
+	}
+
+	const auto id = item->fullId();
+	auto &requests = Requests();
+	if (const auto i = requests.find(id); i != requests.end()) {
+		return; // Already transcribing this message.
+	}
+
+	auto state = std::make_unique<RequestState>(
+		id,
+		&item->history()->session(),
+		done,
+		fail);
+	const auto raw = state.get();
+	state->media = document->createMediaView();
+
+	Requests().emplace(id, std::move(state));
+	if (raw->media->loaded(true)) {
+		StartUpload(raw);
+		return;
+	}
+	if (!document->loading()) {
+		document->save(Data::FileOrigin(item->fullId()), QString());
+	}
+	raw->loadLifetime = document->owner().documentLoadProgress(
+	) | rpl::filter([document](not_null<DocumentData*> loaded) {
+		return (loaded == document);
+	}) | rpl::start_with_next([=] {
+		CheckLoaded(raw);
+	}, raw->loadLifetime);
+	raw->downloadTimer.setSingleShot(true);
+	raw->downloadTimer.setInterval(kDownloadTimeoutMs);
+	raw->downloadTimer.connect(
+		&raw->downloadTimer,
+		&QTimer::timeout,
+		[=] { DownloadFailed(raw); });
+	raw->downloadTimer.start();
+}
+
+} // namespace Ayu::AITranscribe
