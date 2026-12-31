@@ -6,7 +6,9 @@
 // Copyright @Radolyn, 2026
 #include "ayu/ui/settings/settings_general.h"
 
+#include "api/api_transcribes.h"
 #include "lang_auto.h"
+#include "ayu/ui/boxes/edit_mark_box.h"
 #include "ayu/ui/settings/ayu_builder.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
 #include "ayu/ui/settings/settings_main.h"
@@ -109,7 +111,7 @@ void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 					.title = tr::ayu_TranslationProvider(),
 					.options = optionLabels,
 					.initialSelection = getIndex(
-						settings->translationProvider()),
+							settings->translationProvider()),
 					.callback = save,
 				});
 			}));
@@ -118,6 +120,172 @@ void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	if (button) {
 		ayu.addBetaBadge(button);
 	}
+}
+
+void BuildAITranscribe(SectionBuilder &builder, AyuSectionBuilder &ayu) {
+	const auto controller = builder.controller();
+	const auto settings = &AyuSettings::getInstance();
+
+	builder.addSubsectionTitle(rpl::single(u"Voice Transcription"_q));
+
+	ayu.addSettingToggle({
+		.id = u"ayu/aiTranscribeEnabled"_q,
+		.title = rpl::single(u"Transcribe Voice Messages with AI"_q),
+		.getter = &AyuSettings::aiTranscribeEnabled,
+		.setter = &AyuSettings::setAiTranscribeEnabled,
+	});
+
+	builder.scope([&] {
+		const auto options = std::vector{
+			std::pair(AiTranscribeProvider::OpenAI, u"OpenAI"_q),
+			std::pair(AiTranscribeProvider::Groq, u"Groq"_q),
+			std::pair(AiTranscribeProvider::Gemini, u"Google Gemini"_q),
+			std::pair(AiTranscribeProvider::Custom, u"Custom"_q),
+		};
+		auto optionLabels = std::vector<QString>();
+		optionLabels.reserve(options.size());
+		for (const auto &option : options) {
+			optionLabels.push_back(option.second);
+		}
+		const auto getIndex = [=](AiTranscribeProvider val) {
+			const auto i = ranges::find(
+				options,
+				val,
+				&std::pair<AiTranscribeProvider, QString>::first);
+			return (i != end(options))
+				? int(i - begin(options))
+				: 0;
+		};
+
+		auto currentProvider = settings->aiTranscribeProviderValue()
+			| rpl::map([=](AiTranscribeProvider val) {
+				return options[getIndex(val)].second;
+			});
+
+		builder.addButton({
+			.id = u"ayu/aiTranscribeProvider"_q,
+			.title = rpl::single(u"AI Provider"_q),
+			.st = &st::settingsButtonNoIcon,
+			.label = std::move(currentProvider),
+			.onClick = [=] {
+				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+					const auto save = [=](int index) {
+						settings->setAiTranscribeProvider(
+							options[index].first);
+					};
+					SingleChoiceBox(box, {
+						.title = rpl::single(u"AI Provider"_q),
+						.options = optionLabels,
+						.initialSelection = getIndex(
+								settings->aiTranscribeProvider()),
+						.callback = save,
+					});
+				}));
+			},
+		});
+
+		builder.addButton({
+			.id = u"ayu/aiTranscribeApiKey"_q,
+			.title = rpl::single(u"API Key"_q),
+			.st = &st::settingsButtonNoIcon,
+			.label = settings->aiTranscribeApiKeyValue(
+			) | rpl::map([](const QString &value) {
+				return value.isEmpty()
+					? u"Not set"_q
+					: u"••••••••••"_q;
+			}),
+			.onClick = [=] {
+				controller->show(Box<EditMarkBox>(
+					rpl::single(u"API Key"_q),
+					settings->aiTranscribeApiKey(),
+					QString(),
+					[=](const QString &value) {
+						settings->setAiTranscribeApiKey(value);
+					}));
+			},
+		});
+
+		builder.addButton({
+			.id = u"ayu/aiTranscribeModel"_q,
+			.title = rpl::single(u"Model"_q),
+			.st = &st::settingsButtonNoIcon,
+			.label = rpl::combine(
+				settings->aiTranscribeModelValue(),
+				settings->aiTranscribeProviderValue()
+			) | rpl::map([](const QString &model, AiTranscribeProvider provider) {
+				return model.isEmpty()
+					? Ayu::AITranscribe::DefaultModel(int(provider))
+					: model;
+			}),
+			.onClick = [=] {
+				controller->show(Box<EditMarkBox>(
+						rpl::single(u"Model"_q),
+					settings->aiTranscribeModel(),
+					Ayu::AITranscribe::DefaultModel(
+							int(settings->aiTranscribeProvider())),
+					[=](const QString &value) {
+						settings->setAiTranscribeModel(value);
+					}));
+			},
+		});
+
+		builder.addButton({
+			.id = u"ayu/aiTranscribeBaseUrl"_q,
+			.title = rpl::single(u"Custom API URL"_q),
+			.st = &st::settingsButtonNoIcon,
+			.label = settings->aiTranscribeBaseUrlValue(),
+			.shown = settings->aiTranscribeProviderValue(
+			) | rpl::map([](AiTranscribeProvider provider) {
+				return (provider == AiTranscribeProvider::Custom);
+			}),
+			.onClick = [=] {
+				controller->show(Box<EditMarkBox>(
+						rpl::single(u"Custom API URL"_q),
+					settings->aiTranscribeBaseUrl(),
+					QString(),
+					[=](const QString &value) {
+						settings->setAiTranscribeBaseUrl(value);
+					}));
+			},
+		});
+
+		builder.addButton({
+			.id = u"ayu/aiTranscribeLanguage"_q,
+			.title = rpl::single(u"Audio Language"_q),
+			.st = &st::settingsButtonNoIcon,
+			.label = settings->aiTranscribeLanguageValue(),
+			.onClick = [=] {
+				controller->show(Box<EditMarkBox>(
+						rpl::single(u"Audio Language"_q),
+					settings->aiTranscribeLanguage(),
+					QString(),
+					[=](const QString &value) {
+						settings->setAiTranscribeLanguage(value);
+					}));
+			},
+		});
+
+		builder.addButton({
+			.id = u"ayu/aiTranscribePrompt"_q,
+			.title = rpl::single(u"Prompt"_q),
+			.st = &st::settingsButtonNoIcon,
+			.label = settings->aiTranscribePromptValue(),
+			.onClick = [=] {
+				controller->show(Box<EditMarkBox>(
+						rpl::single(u"Prompt"_q),
+					settings->aiTranscribePrompt(),
+					QString(),
+					[=](const QString &value) {
+						settings->setAiTranscribePrompt(value);
+					}));
+			},
+		});
+	}, settings->aiTranscribeEnabledValue());
+
+	builder.addSkip();
+	builder.addDividerText(rpl::single(
+		u"Voice messages and video messages are transcribed by the AI provider of your choice, without a Telegram Premium subscription. The audio file is sent directly to the selected provider."_q));
+	builder.addSkip();
 }
 
 void BuildShowPeerId(SectionBuilder &builder) {
@@ -165,6 +333,8 @@ void BuildQoLToggles(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	BuildTranslator(builder, ayu);
 	ayu.addSectionDivider();
 
+	BuildAITranscribe(builder, ayu);
+
 	builder.addSubsectionTitle(tr::ayu_CategoryGeneral());
 
 	const auto controller = builder.controller();
@@ -197,7 +367,7 @@ void BuildQoLToggles(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 			},
 			NestedEntry{
 				tr::ayu_HideSimilarChannelsTab(tr::now),
-				[] { return AyuSettings::getInstance().hideSimilarChannels(); },
+			[] { return AyuSettings::getInstance().hideSimilarChannels(); },
 				[](bool v) { AyuSettings::getInstance().setHideSimilarChannels(v); }
 			}
 		},
