@@ -39,16 +39,26 @@ jobs:
           if (-not (Test-Path $vsInstaller) -or -not $vsPath) {
             throw "Visual Studio Installer or installationPath not found."
           }
+
           $proc = Start-Process -FilePath $vsInstaller -Wait -PassThru -ArgumentList @(
             'modify',
             '--installPath', "`"$vsPath`"",
             '--add', 'Microsoft.VisualStudio.Component.VC.ATLMFC',
+            '--add', 'Microsoft.VisualStudio.Component.VC.ATLMFC.Spectre',
             '--passive',
             '--norestart'
           )
           if ($proc.ExitCode -notin 0, 3010) {
             throw "vs_installer exited with code $($proc.ExitCode)"
           }
+
+          $atlHeader = Get-ChildItem -Path "$vsPath\VC" -Filter "atlbase.h" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $atlHeader) {
+            Get-ChildItem "$env:TEMP\dd_*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | Get-Content -Tail 60
+            throw "atlbase.h was not installed under $vsPath\VC"
+          }
+          Write-Host "Found ATL header: $($atlHeader.FullName)"
+
           Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
       - name: Prepare directories.
@@ -78,8 +88,6 @@ jobs:
             throw "The disposable runner must start without $buildRoot."
           }
 
-          # C:\TBuild is a junction pointing INTO the workspace: the build
-          # sees short paths, and nothing is copied or moved at all.
           New-Item -ItemType Junction -Path $buildRoot -Target $workspaceBuild | Out-Null
 
           "TBUILD=$buildRoot" >> $env:GITHUB_ENV
@@ -92,7 +100,6 @@ jobs:
           SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
           echo "SDK=$SDK" >> $GITHUB_ENV
 
-          # Query the CMake on PATH, including Visual Studio-bundled installations.
           printf '%s\n' 'file(WRITE "${CMAKE_CURRENT_LIST_DIR}/cmake-root.txt" "${CMAKE_ROOT}")' > "$RUNNER_TEMP/cmake-root.cmake"
           cmake -P "$RUNNER_TEMP/cmake-root.cmake"
           CMAKE_ROOT="$(cat "$RUNNER_TEMP/cmake-root.txt")"
@@ -134,16 +141,16 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: TBuild/ThirdParty
-          key: ${{ runner.OS }}-${{ runner.arch }}-third-party-atl-${{ env.CACHE_KEY }}
-          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-third-party-atl-
+          key: ${{ runner.OS }}-${{ runner.arch }}-third-party-atl2-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-third-party-atl2-
 
       - name: Libraries cache.
         id: cache-libs
         uses: actions/cache/restore@v6
         with:
           path: TBuild/Libraries/win64
-          key: ${{ runner.OS }}-x64-libs-atl-${{ env.CACHE_KEY }}
-          restore-keys: ${{ runner.OS }}-x64-libs-atl-
+          key: ${{ runner.OS }}-x64-libs-atl2-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-libs-atl2-
 
       - name: Libraries.
         run: |
