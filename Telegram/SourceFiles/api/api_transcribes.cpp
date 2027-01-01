@@ -828,7 +828,7 @@ public:
 
 	~RequestState() override = default;
 
-	FullMsgId id = 0;
+	FullMsgId id;
 	Main::Session *session = nullptr;
 	std::shared_ptr<Data::DocumentMedia> media;
 	QPointer<QNetworkReply> reply;
@@ -1270,11 +1270,11 @@ void Transcribe(
 	if (!document->loading()) {
 		document->save(Data::FileOrigin(item->fullId()), QString());
 	}
-	raw->loadLifetime = document->owner().documentLoadProgress(
-	) | rpl::filter([document](not_null<DocumentData*> loaded) {
-		return (loaded == document);
-	}) | rpl::start_with_next([=] {
-		CheckLoaded(raw);
+	document->owner().documentLoadProgress(
+	) | rpl::on_next([=](not_null<DocumentData*> loaded) {
+		if (loaded == document) {
+			CheckLoaded(raw);
+		}
 	}, raw->loadLifetime);
 	raw->downloadTimer.setSingleShot(true);
 	raw->downloadTimer.setInterval(kDownloadTimeoutMs);
