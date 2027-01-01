@@ -234,10 +234,6 @@ void BuildAITranscribe(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 			.title = rpl::single(u"Custom API URL"_q),
 			.st = &st::settingsButtonNoIcon,
 			.label = settings->aiTranscribeBaseUrlValue(),
-			.shown = settings->aiTranscribeProviderValue(
-			) | rpl::map([](AiTranscribeProvider provider) {
-				return (provider == AiTranscribeProvider::Custom);
-			}),
 			.onClick = [=] {
 				controller->show(Box<EditMarkBox>(
 						rpl::single(u"Custom API URL"_q),
@@ -247,6 +243,10 @@ void BuildAITranscribe(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 						settings->setAiTranscribeBaseUrl(value);
 					}));
 			},
+			.shown = settings->aiTranscribeProviderValue(
+			) | rpl::map([](AiTranscribeProvider provider) {
+				return (provider == AiTranscribeProvider::Custom);
+			}),
 		});
 
 		builder.addButton({
