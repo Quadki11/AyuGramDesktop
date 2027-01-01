@@ -29,6 +29,12 @@ jobs:
           Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
           exit 0
 
+      - name: Configure pagefile.
+        uses: al-cheb/configure-pagefile-action@v1.5
+        with:
+          minimum-size: 16GB
+          maximum-size: 32GB
+
       - name: Prepare directories.
         run: |
           mkdir "%GITHUB_WORKSPACE%\TBuild\Libraries"
