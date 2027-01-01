@@ -148,8 +148,7 @@ jobs:
       - name: AyuGram Desktop build.
         run: |
           @echo off
-          cd /d 
-          "%TBUILD%\%REPO_NAME%\Telegram"
+          cd /d "%TBUILD%\%REPO_NAME%\Telegram"
 
           call configure.bat ^
           x64 ^
